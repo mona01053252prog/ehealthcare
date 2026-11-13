@@ -1,0 +1,11 @@
+bin/
+obj/
+node_modules/
+dist/
+.vs/
+.vscode/
+*.user
+appsettings.Local.json
+.env
+.env.local
+*.log
