@@ -41,6 +41,18 @@ public static class Billing
     }
 }
 
+public static class DepositPolicy
+{
+    public static (decimal Applied, decimal Refunded, decimal Due) Calculate(decimal deposit, decimal patientPays)
+    {
+        var applied = Math.Min(Math.Max(0, deposit), Math.Max(0, patientPays));
+        return (applied, Math.Max(0, deposit - applied), Math.Max(0, patientPays - applied));
+    }
+
+    public static bool IsRefundable(DateTime shiftStart, DateTime now) =>
+        shiftStart - now >= TimeSpan.FromHours(24);
+}
+
 /// <summary>Xác định ca trực đang hiệu lực tại một thời điểm. Hỗ trợ ca qua đêm (vd 22:00–06:00).</summary>
 public static class ShiftClock
 {

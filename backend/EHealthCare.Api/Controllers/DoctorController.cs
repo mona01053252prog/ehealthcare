@@ -10,7 +10,7 @@ namespace EHealthCare.Api.Controllers;
 
 public record PrescriptionLine(int MedicineId, decimal Morning, decimal Noon, decimal Afternoon,
     decimal Evening, MealTiming MealTiming, int Quantity);
-public record CreateVisitRequest(int TicketId, string Diagnosis, List<PrescriptionLine>? Items);
+public record CreateVisitRequest(int TicketId, string Diagnosis, List<PrescriptionLine>? Items, string? Advice = null);
 
 [ApiController, Route("api/doctor"), Authorize(Roles = "Doctor")]
 public class DoctorController(AppDbContext db, QueueService queue) : ControllerBase
@@ -41,6 +41,19 @@ public class DoctorController(AppDbContext db, QueueService queue) : ControllerB
             .OrderBy(t => t.DutyDate).ThenBy(t => t.ShiftId).ThenBy(t => t.Number).ToListAsync();
         var inShift = mine.Where(t => activeKeys.Contains((t.ShiftId, t.DutyDate))).ToList();
         var current = inShift.FirstOrDefault(t => t.Status == TicketStatus.InProgress);
+        var staleTicketIds = mine.Where(t => !activeKeys.Contains((t.ShiftId, t.DutyDate)))
+            .Select(t => t.Id).ToArray();
+        var alreadyExamined = staleTicketIds.Length == 0
+            ? new HashSet<int>()
+            : (await db.MedicalVisits.AsNoTracking()
+                .Where(v => v.TicketId != null && staleTicketIds.Contains(v.TicketId.Value))
+                .Select(v => v.TicketId!.Value)
+                .ToListAsync()).ToHashSet();
+        var activeDates = active.Select(a => a.DutyDate).Distinct().ToArray();
+        var scheduledSlots = await db.DutySchedules.AsNoTracking()
+            .Where(s => s.DoctorId == DoctorId && activeDates.Contains(s.Date))
+            .Select(s => new { s.ShiftId, s.Date })
+            .ToListAsync();
 
         object? currentDto = null;
         if (current != null)
@@ -54,13 +67,11 @@ public class DoctorController(AppDbContext db, QueueService queue) : ControllerB
         return new
         {
             doctor = new { doctor.Id, doctor.FullName, doctor.Room, specialty = doctor.Specialty!.Name },
-            onDuty = active.Any() && (await db.DutySchedules.AnyAsync(s => s.DoctorId == DoctorId
-                && active.Select(a => a.DutyDate).Contains(s.Date))),
+            onDuty = scheduledSlots.Any(s => activeKeys.Contains((s.ShiftId, s.Date))),
             shifts = active.Select(a => a.Shift.Name),
             current = currentDto,
             waiting = inShift.Where(t => t.Status == TicketStatus.Waiting).Select(TicketDto),
-            // Hết ca trực khi còn người chờ: cảnh báo
-            staleWaiting = mine.Count(t => t.Status == TicketStatus.Waiting && !activeKeys.Contains((t.ShiftId, t.DutyDate)))
+            staleUnexamined = staleTicketIds.Count(id => !alreadyExamined.Contains(id))
         };
     }
 
@@ -115,6 +126,8 @@ public class DoctorController(AppDbContext db, QueueService queue) : ControllerB
         if (DoctorId == 0) return Forbid();
         if (string.IsNullOrWhiteSpace(req.Diagnosis))
             return BadRequest(new { message = "Vui lòng nhập bệnh chẩn đoán." });
+        if ((req.Advice?.Length ?? 0) > 1000)
+            return BadRequest(new { message = "Lời dặn không được vượt quá 1000 ký tự." });
         var ticket = await db.QueueTickets.FirstOrDefaultAsync(t => t.Id == req.TicketId && t.DoctorId == DoctorId);
         if (ticket == null || ticket.Status != TicketStatus.InProgress)
             return BadRequest(new { message = "Chưa có bệnh nhân đang khám. Hãy gọi số trước." });
@@ -122,16 +135,19 @@ public class DoctorController(AppDbContext db, QueueService queue) : ControllerB
             return Conflict(new { message = "Phiếu khám của bệnh nhân này đã được lập." });
 
         var items = req.Items ?? new();
+        if (items.Any(i => i.Quantity <= 0 || i.Morning < 0 || i.Noon < 0 || i.Afternoon < 0
+                || i.Evening < 0 || (i.Morning + i.Noon + i.Afternoon + i.Evening) <= 0
+                || !Enum.IsDefined(i.MealTiming)))
+            return BadRequest(new { message = "Mỗi thuốc cần có tổng liều uống trong ngày lớn hơn 0, số lượng lớn hơn 0 và thời điểm uống hợp lệ." });
         var ids = items.Select(i => i.MedicineId).Distinct().ToList();
         if (await db.Medicines.CountAsync(m => ids.Contains(m.Id)) != ids.Count)
             return BadRequest(new { message = "Có thuốc không tồn tại." });
-        if (items.Any(i => i.Quantity <= 0))
-            return BadRequest(new { message = "Số lượng thuốc phải lớn hơn 0." });
 
         var visit = new MedicalVisit
         {
             Code = Guid.NewGuid().ToString("N")[..20], PatientId = ticket.PatientId, DoctorId = DoctorId,
             TicketId = ticket.Id, VisitDate = QueueService.Now, Diagnosis = req.Diagnosis.Trim(),
+            Advice = req.Advice?.Trim() ?? "",
             Items = items.Select(i => new PrescriptionItem
             {
                 MedicineId = i.MedicineId, Morning = i.Morning, Noon = i.Noon, Afternoon = i.Afternoon,
@@ -142,6 +158,7 @@ public class DoctorController(AppDbContext db, QueueService queue) : ControllerB
         await db.SaveChangesAsync();
         visit.Code = $"PK{visit.VisitDate:yyMMdd}{visit.Id:D4}";
         await db.SaveChangesAsync();
+        await queue.NotifyAsync(DoctorId);
         return Ok(new { visit.Id, visit.Code });
     }
 
@@ -153,7 +170,7 @@ public class DoctorController(AppDbContext db, QueueService queue) : ControllerB
             .OrderByDescending(v => v.VisitDate)
             .Select(v => new
             {
-                v.Id, v.Code, v.VisitDate, v.Diagnosis, doctor = v.Doctor!.FullName,
+                v.Id, v.Code, v.VisitDate, v.Diagnosis, v.Advice, doctor = v.Doctor!.FullName,
                 specialty = v.Doctor.Specialty!.Name,
                 items = v.Items.Select(i => new
                 {

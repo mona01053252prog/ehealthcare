@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, PackageCheck, Printer, Search, Wallet } from "lucide-react";
+import { Camera, CheckCircle2, PackageCheck, Printer, Search, Wallet } from "lucide-react";
 import { toast } from "sonner";
+import QrCameraScanner from "@/components/QrCameraScanner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api, errMsg } from "@/lib/api";
+import { useQueueUpdates } from "@/lib/signalr";
 import { fmtDateTime, money } from "@/lib/utils";
 
 interface Visit {
@@ -15,13 +18,30 @@ interface Visit {
   code: string;
   visitDate: string;
   diagnosis: string;
+  advice?: string;
   isPaid: boolean;
   dispensedAt: string | null;
-  patient: { fullName: string; cardCode: string; insurance: string; coverageRate: number; coverageCap: number };
+  patient: { fullName: string; cardCode: string; insurance: string; coverageRate: number; coverageCap: number; cardExpiry?: string | null; insuranceExpired?: boolean };
   doctor: string;
   specialty: string;
-  items: { medicine: string; unit: string; unitPrice: number; morning: number; noon: number; afternoon: number; evening: number; mealTiming: string; quantity: number; amount: number }[];
+  items: {
+    medicine: string;
+    unit: string;
+    unitPrice: number;
+    stockQuantity?: number;
+    morning: number;
+    noon: number;
+    afternoon: number;
+    evening: number;
+    mealTiming: string;
+    quantity: number;
+    dispensedQuantity?: number;
+    isExternalPurchase?: boolean;
+    externalNote?: string | null;
+    amount: number;
+  }[];
   bill: { consultationFee: number; medicineTotal: number; totalAmount: number; insuranceCovered: number; patientPays: number };
+  deposit: { amount: number; status: string | null; applied: number; refunded: number; amountDue: number };
   invoice: { id: number; paidAt: string } | null;
 }
 interface Pending {
@@ -31,37 +51,88 @@ interface Pending {
   patient: string;
   doctor: string;
 }
+interface InsuranceRequestItem {
+  patientId: number;
+  cardCode: string;
+  fullName: string;
+  phone: string;
+  currentInsurance: string;
+  cardExpiry: string | null;
+  requestedInsuranceId: number;
+  requestedInsurance: string;
+  requestedFee: number;
+  requestedRate: number;
+  requestedCap: number;
+  pendingInsuranceRequestedAt: string;
+}
 
 export default function CashierPage() {
   const [code, setCode] = useState("");
   const [visit, setVisit] = useState<Visit | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
+  const [insRequests, setInsRequests] = useState<InsuranceRequestItem[]>([]);
+  const [pendingError, setPendingError] = useState("");
   const [received, setReceived] = useState("");
   const [busy, setBusy] = useState(false);
   const [change, setChange] = useState<number | null>(null);
+  const [scanOpen, setScanOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const loadPending = useCallback(async () => {
     try {
-      setPending(await api<Pending[]>("/api/cashier/visits/pending"));
+      const [vis, reqs] = await Promise.all([
+        api<Pending[]>("/api/cashier/visits/pending"),
+        api<InsuranceRequestItem[]>("/api/cashier/insurance-requests"),
+      ]);
+      setPending(vis);
+      setInsRequests(reqs);
+      setPendingError("");
     } catch (e) {
-      toast.error(errMsg(e));
+      setPendingError(errMsg(e));
     }
   }, []);
+
+  const approveInsurance = async (patientId: number) => {
+    setBusy(true);
+    try {
+      const res = await api<{ message: string }>(`/api/cashier/insurance-requests/${patientId}/approve`, { method: "POST" });
+      toast.success(res.message);
+      await loadPending();
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const rejectInsurance = async (patientId: number) => {
+    setBusy(true);
+    try {
+      const res = await api<{ message: string }>(`/api/cashier/insurance-requests/${patientId}/reject`, { method: "POST" });
+      toast.info(res.message);
+      await loadPending();
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   useEffect(() => {
     void loadPending();
     const t = setInterval(() => void loadPending(), 15000);
     return () => clearInterval(t);
   }, [loadPending]);
+  useQueueUpdates(loadPending);
 
   const open = (v: Visit) => {
     setVisit(v);
-    setReceived(String(v.bill.patientPays));
+    setReceived(String(v.deposit.amountDue));
     setChange(null);
   };
 
   const lookup = async (c: string) => {
     if (!c.trim()) return;
+    setBusy(true);
     try {
       const v = await api<Visit>(`/api/cashier/visits/lookup?code=${encodeURIComponent(c.trim())}`);
       open(v);
@@ -69,9 +140,11 @@ export default function CashierPage() {
     } catch (e) {
       setVisit(null);
       toast.error(errMsg(e));
+    } finally {
+      setBusy(false);
+      setCode("");
+      inputRef.current?.focus();
     }
-    setCode("");
-    inputRef.current?.focus();
   };
 
   const dispense = async () => {
@@ -124,8 +197,11 @@ export default function CashierPage() {
                 void lookup(code);
               }}
             >
-              <Input ref={inputRef} autoFocus value={code} onChange={(e) => setCode(e.target.value)} placeholder="Mã phiếu hoặc mã thẻ..." className="h-11" />
-              <Button className="h-11"><Search /> Tìm</Button>
+              <Input ref={inputRef} autoFocus value={code} onChange={(e) => setCode(e.target.value)} placeholder="Mã phiếu hoặc mã thẻ (BH0001 / EHC:BH0001)..." className="h-11" />
+              <Button className="h-11" disabled={busy || !code.trim()}><Search /> {busy ? "Đang tìm..." : "Tìm"}</Button>
+              <Button type="button" variant="outline" className="h-11" disabled={busy} onClick={() => setScanOpen(true)} title="Quét mã QR bệnh nhân">
+                <Camera /> Quét QR
+              </Button>
             </form>
           </CardContent>
         </Card>
@@ -147,6 +223,7 @@ export default function CashierPage() {
               </CardHeader>
               <CardContent className="flex flex-col gap-4">
                 <div><b>Chẩn đoán:</b> {visit.diagnosis}</div>
+                {visit.advice && <div><b>Lời dặn của bác sĩ:</b> {visit.advice}</div>}
                 {visit.items.length === 0 ? (
                   <p className="text-sm text-muted-foreground">Phiếu không có đơn thuốc – chỉ thu tiền khám.</p>
                 ) : (
@@ -156,20 +233,35 @@ export default function CashierPage() {
                         <TableHead>Thuốc</TableHead>
                         <TableHead>Liều (S/T/C/Tối)</TableHead>
                         <TableHead>Uống</TableHead>
-                        <TableHead className="text-right">SL</TableHead>
+                        <TableHead className="text-right">SL kê</TableHead>
+                        <TableHead className="text-right">Kho</TableHead>
                         <TableHead className="text-right">Đơn giá</TableHead>
-                        <TableHead className="text-right">Thành tiền</TableHead>
+                        <TableHead className="text-right">Thành tiền / Trạng thái</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {visit.items.map((it, i) => (
-                        <TableRow key={i}>
-                          <TableCell>{it.medicine}</TableCell>
+                        <TableRow key={i} className={it.isExternalPurchase ? "bg-amber-50/70" : ""}>
+                          <TableCell className="font-medium">{it.medicine}</TableCell>
                           <TableCell>{it.morning}/{it.noon}/{it.afternoon}/{it.evening}</TableCell>
                           <TableCell>{it.mealTiming === "BeforeMeal" ? "Trước ăn" : "Sau ăn"}</TableCell>
                           <TableCell className="text-right">{it.quantity} {it.unit}</TableCell>
+                          <TableCell className="text-right">
+                            {it.stockQuantity !== undefined ? `${it.stockQuantity} ${it.unit}` : "—"}
+                          </TableCell>
                           <TableCell className="text-right">{money(it.unitPrice)}</TableCell>
-                          <TableCell className="text-right">{money(it.amount)}</TableCell>
+                          <TableCell className="text-right">
+                            {it.isExternalPurchase ? (
+                              <div className="flex flex-col items-end">
+                                <span className="font-semibold text-amber-900">0 ₫</span>
+                                <span className="text-[11px] font-medium text-amber-800">
+                                  Mua ngoài tiệm thuốc khác đúng loại này
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="font-medium">{money(it.amount)}</span>
+                            )}
+                          </TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
@@ -188,9 +280,14 @@ export default function CashierPage() {
                   label={`Bảo hiểm chi trả (${Math.round(visit.patient.coverageRate * 100)}%, trần ${money(visit.patient.coverageCap)})`}
                   value={"− " + money(visit.bill.insuranceCovered)}
                 />
+                <Row label="Bệnh nhân chịu trước cọc" value={money(visit.bill.patientPays)} />
+                {visit.deposit.amount > 0 && (
+                  <Row label={`Cọc online (${visit.deposit.status ?? "đã thu"})`} value={"− " + money(visit.deposit.applied)} />
+                )}
+                {visit.deposit.refunded > 0 && <Row label="Hoàn lại phần cọc dư" value={money(visit.deposit.refunded)} />}
                 <div className="flex items-center justify-between border-t pt-3 text-2xl font-bold text-primary">
-                  <span>Bệnh nhân đóng</span>
-                  <span>{money(visit.bill.patientPays)}</span>
+                  <span>Còn phải thanh toán</span>
+                  <span>{money(visit.deposit.amountDue)}</span>
                 </div>
 
                 {!visit.isPaid ? (
@@ -201,7 +298,7 @@ export default function CashierPage() {
                       </Button>
                     )}
                     <div className="flex flex-col gap-1">
-                      <Label htmlFor="rec" className="text-xs">Tiền nhận từ bệnh nhân</Label>
+                      <Label htmlFor="rec" className="text-xs">Tiền nhận từ bệnh nhân (sau cọc)</Label>
                       <Input id="rec" type="number" min="0" className="w-44" value={received} onChange={(e) => setReceived(e.target.value)} />
                     </div>
                     <Button variant="success" size="lg" disabled={busy || needDispense} onClick={() => void pay()}>
@@ -231,11 +328,29 @@ export default function CashierPage() {
                 <div>Chuyên khoa: {visit.specialty}</div>
                 <div>Ngày thu: {fmtDateTime(visit.invoice?.paidAt)}</div>
                 <hr className="my-2" />
+                {visit.items.length > 0 && (
+                  <>
+                    <div className="font-semibold">Chi tiết đơn thuốc:</div>
+                    {visit.items.map((it, idx) => (
+                      <div key={idx} className="my-1 text-xs">
+                        <div>• {it.medicine} (SL: {it.quantity} {it.unit})</div>
+                        <div className="pl-2">
+                          {it.isExternalPurchase
+                            ? "0 ₫ — Hết thuốc trong kho (Mua ngoài tiệm thuốc khác đúng loại này)"
+                            : `${money(it.unitPrice)} × ${it.quantity} = ${money(it.amount)}`}
+                        </div>
+                      </div>
+                    ))}
+                    <hr className="my-2" />
+                  </>
+                )}
                 <Row label="Tiền khám" value={money(visit.bill.consultationFee)} />
                 <Row label="Tiền thuốc" value={money(visit.bill.medicineTotal)} />
                 <Row label="Tổng viện phí" value={money(visit.bill.totalAmount)} />
                 <Row label="BH chi trả" value={money(visit.bill.insuranceCovered)} />
-                <Row label="BỆNH NHÂN ĐÓNG" value={money(visit.bill.patientPays)} bold />
+                <Row label="Trừ cọc online" value={money(visit.deposit.applied)} />
+                <Row label="Hoàn lại phần cọc dư" value={money(visit.deposit.refunded)} />
+                <Row label="BỆNH NHÂN CÒN PHẢI TRẢ" value={money(visit.deposit.amountDue)} bold />
                 <hr className="my-2" />
                 <div className="text-center">Cảm ơn quý khách!</div>
               </div>
@@ -244,21 +359,74 @@ export default function CashierPage() {
         )}
       </div>
 
-      <Card className="h-fit print:hidden">
-        <CardHeader>
-          <CardTitle>Phiếu chờ xử lý</CardTitle>
-          <CardDescription>{pending.length} phiếu chưa thanh toán</CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-2">
-          {pending.length === 0 && <p className="text-sm text-muted-foreground">Không có phiếu nào.</p>}
-          {pending.map((p) => (
-            <button key={p.id} onClick={() => void lookup(p.code)} className="cursor-pointer rounded-lg border p-2.5 text-left hover:bg-accent">
-              <div className="font-medium">{p.patient}</div>
-              <div className="text-xs text-muted-foreground">{p.code} · {p.doctor}</div>
-            </button>
-          ))}
-        </CardContent>
-      </Card>
+      <div className="flex flex-col gap-6 print:hidden">
+        <Card className="h-fit">
+          <CardHeader>
+            <CardTitle>Duyệt đăng ký Bảo hiểm</CardTitle>
+            <CardDescription>{insRequests.length} yêu cầu từ quầy Lễ tân (hiệu lực 1 tháng)</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2.5">
+            {insRequests.length === 0 && (
+              <p className="text-sm text-muted-foreground">Không có yêu cầu đăng ký bảo hiểm nào chờ duyệt.</p>
+            )}
+            {insRequests.map((req) => (
+              <div key={req.patientId} className="flex flex-col gap-2 rounded-xl border border-teal-200 bg-teal-50/40 p-3 text-sm">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-900">{req.fullName}</div>
+                    <div className="text-xs font-mono text-teal-800">{req.cardCode} · {req.phone || "Chưa có SĐT"}</div>
+                  </div>
+                  <Badge variant="warning">Chờ duyệt</Badge>
+                </div>
+                <div className="rounded-lg bg-white p-2 text-xs">
+                  <div>Hiện tại: <span className="text-muted-foreground">{req.currentInsurance}</span></div>
+                  <div className="mt-0.5 font-semibold text-teal-900">
+                    Đăng ký: {req.requestedInsurance} ({money(req.requestedFee)}/tháng · Giảm {Math.round(req.requestedRate * 100)}%)
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <Button size="sm" className="flex-1" disabled={busy} onClick={() => void approveInsurance(req.patientId)}>
+                    Duyệt (1 tháng)
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void rejectInsurance(req.patientId)}>
+                    Từ chối
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+
+        <Card className="h-fit">
+          <CardHeader>
+            <CardTitle>Phiếu chờ xử lý</CardTitle>
+            <CardDescription>{pending.length} phiếu chưa thanh toán</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            {pendingError && <p role="alert" className="rounded-lg bg-destructive/10 p-2 text-sm text-destructive">{pendingError}</p>}
+            {pending.length === 0 && <p className="text-sm text-muted-foreground">Không có phiếu nào.</p>}
+            {pending.map((p) => (
+              <button key={p.id} onClick={() => void lookup(p.code)} className="cursor-pointer rounded-lg border p-2.5 text-left hover:bg-accent">
+                <div className="font-medium">{p.patient}</div>
+                <div className="text-xs text-muted-foreground">{p.code} · {p.doctor}</div>
+              </button>
+            ))}
+          </CardContent>
+        </Card>
+      </div>
+      <Dialog open={scanOpen} onOpenChange={setScanOpen}>
+        <DialogContent title="Quét QR bệnh nhân tại Quầy thuốc / Thu ngân" description="Đưa thẻ QR bệnh nhân vào camera hoặc chọn ảnh QR (.png) để tra cứu phiếu khám.">
+          {scanOpen && (
+            <QrCameraScanner
+              onDetected={(val) => {
+                setScanOpen(false);
+                void lookup(val);
+              }}
+              onClose={() => setScanOpen(false)}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

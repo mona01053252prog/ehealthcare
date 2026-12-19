@@ -4,9 +4,11 @@ namespace EHealthCare.Api.Models;
 
 public enum Gender { Male = 0, Female = 1 }
 public enum Rh { Positive = 0, Negative = 1 }
-public enum TicketStatus { Waiting = 0, InProgress = 1, Done = 2, Skipped = 3 }
+public enum TicketStatus { Waiting = 0, InProgress = 1, Done = 2, Skipped = 3, Transferred = 4 }
 public enum MealTiming { BeforeMeal = 0, AfterMeal = 1 }
-public enum UserRole { Admin = 0, Doctor = 1, Cashier = 2 }
+public enum UserRole { Admin = 0, Doctor = 1, Cashier = 2, Reception = 3 }
+public enum AppointmentStatus { Confirmed = 0, CheckedIn = 1, Expired = 2, Cancelled = 3, NoShow = 4 }
+public enum AppointmentDepositStatus { Pending = 0, Paid = 1, Applied = 2, Refunded = 3, Forfeited = 4, PartiallyRefunded = 5 }
 
 /// <summary>Loại bảo hiểm (loại 1, loại 2, ... thêm bằng dữ liệu).</summary>
 public class InsuranceType
@@ -34,6 +36,12 @@ public class Patient
     public InsuranceType? InsuranceType { get; set; }
     /// <summary>Hạn thẻ (null = không giới hạn).</summary>
     public DateOnly? CardExpiry { get; set; }
+    /// <summary>Gói bảo hiểm đang chờ Thu ngân duyệt (khi đăng ký tại quầy Tiếp tân).</summary>
+    public int? PendingInsuranceTypeId { get; set; }
+    public InsuranceType? PendingInsuranceType { get; set; }
+    public DateTime? PendingInsuranceRequestedAt { get; set; }
+    /// <summary>Bản băm PIN 6 số đăng nhập cổng bệnh nhân (null = chưa cấp, dùng PIN mặc định).</summary>
+    [MaxLength(200)] public string? PinHash { get; set; }
     public List<HealthRecord> HealthRecords { get; set; } = new();
 }
 
@@ -48,6 +56,8 @@ public class HealthRecord
     public decimal WeightKg { get; set; }
     public decimal HeightCm { get; set; }
     public int HeartRate { get; set; }
+    public int? SystolicBloodPressure { get; set; }
+    public int? DiastolicBloodPressure { get; set; }
     public DateOnly UpdatedOn { get; set; }
 }
 
@@ -56,6 +66,8 @@ public class Specialty
     public int Id { get; set; }
     [MaxLength(100)] public string Name { get; set; } = "";
     public decimal ConsultationFee { get; set; }
+    public int MaxPatientsPerDoctorPerShift { get; set; } = 20;
+    public int OnlineCapacityPercent { get; set; } = 40;
     public List<Doctor> Doctors { get; set; } = new();
 }
 
@@ -102,6 +114,29 @@ public class QueueTicket
     public TicketStatus Status { get; set; }
     public DateTime IssuedAt { get; set; }
     public DateTime? CalledAt { get; set; }
+    public Appointment? Appointment { get; set; }
+    public int? TransferredToTicketId { get; set; }
+    public QueueTicket? TransferredToTicket { get; set; }
+}
+
+public class Appointment
+{
+    public int Id { get; set; }
+    [MaxLength(20)] public string Code { get; set; } = "";
+    public int PatientId { get; set; }
+    public Patient? Patient { get; set; }
+    public int DoctorId { get; set; }
+    public Doctor? Doctor { get; set; }
+    public int ShiftId { get; set; }
+    public Shift? Shift { get; set; }
+    public DateOnly AppointmentDate { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public AppointmentStatus Status { get; set; }
+    public DateTime? CheckedInAt { get; set; }
+    public int? QueueTicketId { get; set; }
+    public QueueTicket? QueueTicket { get; set; }
+    public decimal DepositAmount { get; set; }
+    public AppointmentDepositStatus DepositStatus { get; set; }
 }
 
 /// <summary>Phiếu khám bệnh.</summary>
@@ -117,6 +152,7 @@ public class MedicalVisit
     public QueueTicket? Ticket { get; set; }
     public DateTime VisitDate { get; set; }
     [MaxLength(500)] public string Diagnosis { get; set; } = "";
+    [MaxLength(1000)] public string Advice { get; set; } = "";
     public bool IsPaid { get; set; }
     public DateTime? DispensedAt { get; set; }
     public List<PrescriptionItem> Items { get; set; } = new();
@@ -129,6 +165,8 @@ public class Medicine
     [MaxLength(150)] public string Name { get; set; } = "";
     [MaxLength(30)] public string Unit { get; set; } = "";
     public decimal UnitPrice { get; set; }
+    /// <summary>Số lượng tồn kho tại quầy thuốc bệnh viện.</summary>
+    public int StockQuantity { get; set; } = 100;
 }
 
 public class PrescriptionItem
@@ -144,6 +182,8 @@ public class PrescriptionItem
     public decimal Evening { get; set; }
     public MealTiming MealTiming { get; set; }
     public int Quantity { get; set; }
+    /// <summary>True nếu kho bệnh viện hết thuốc này, bệnh nhân phải tự mua ngoài tiệm thuốc khác đúng loại (0đ trong bill viện).</summary>
+    public bool IsExternalPurchase { get; set; }
 }
 
 public class Invoice
@@ -156,6 +196,8 @@ public class Invoice
     public decimal TotalAmount { get; set; }
     public decimal InsuranceCovered { get; set; }
     public decimal PatientPays { get; set; }
+    public decimal DepositApplied { get; set; }
+    public decimal DepositRefunded { get; set; }
     public DateTime PaidAt { get; set; }
     public int? CashierId { get; set; }
 }

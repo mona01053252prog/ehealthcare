@@ -14,8 +14,58 @@ namespace EHealthCare.Api.Controllers;
 public record LoginRequest(string Username, string Password);
 
 [ApiController, Route("api/auth")]
-public class AuthController(AppDbContext db, IConfiguration cfg) : ControllerBase
+public class AuthController(AppDbContext db, IConfiguration cfg, LoginLockout lockout) : ControllerBase
 {
+    // Cổng bệnh nhân: mã bệnh nhân + PIN 6 số (mã định danh không phải mật khẩu)
+    [HttpPost("patient-login")]
+    public async Task<IActionResult> PatientLogin(PatientLoginRequest req)
+    {
+        var raw = req.CardCode ?? "";
+        var candidates = PatientCodeGenerator.LookupCandidates(raw);
+        var key = candidates.Count > 0 ? candidates[0] : raw.Trim().ToUpperInvariant();
+        var now = DateTime.UtcNow;
+        if (lockout.IsLocked(key, now, out var wait))
+            return StatusCode(429, new
+            {
+                message = $"Nhập sai nhiều lần. Vui lòng thử lại sau {Math.Ceiling(wait.TotalMinutes)} phút hoặc nhờ tiếp tân hỗ trợ."
+            });
+
+        Patient? patient = null;
+        foreach (var c in candidates)
+        {
+            patient = await db.Patients.FirstOrDefaultAsync(p => p.CardCode == c);
+            if (patient != null) break;
+        }
+        if (patient == null || !PatientPin.IsValidFormat(req.Pin) || !PatientPin.Verify(patient, req.Pin))
+        {
+            lockout.RecordFailure(key, now);
+            return Unauthorized(new { message = "Sai mã bệnh nhân hoặc PIN." });
+        }
+        lockout.Clear(key);
+        if (string.IsNullOrEmpty(patient.PinHash))
+        {
+            patient.PinHash = PatientPin.Hash(patient, req.Pin);
+            await db.SaveChangesAsync();
+        }
+
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.NameIdentifier, patient.Id.ToString()),
+            new(ClaimTypes.Name, patient.FullName),
+            new(ClaimTypes.Role, "Patient"),
+            new("patientId", patient.Id.ToString()),
+        };
+        var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(cfg["Jwt:Key"]!));
+        var token = new JwtSecurityToken(cfg["Jwt:Issuer"], cfg["Jwt:Issuer"], claims,
+            expires: DateTime.UtcNow.AddHours(4),
+            signingCredentials: new SigningCredentials(signingKey, SecurityAlgorithms.HmacSha256));
+        return Ok(new
+        {
+            token = new JwtSecurityTokenHandler().WriteToken(token),
+            patient = new { patientId = patient.Id, patient.CardCode, patient.FullName }
+        });
+    }
+
     [HttpPost("login")]
     public async Task<IActionResult> Login(LoginRequest req)
     {
@@ -59,9 +109,13 @@ public class KioskController(AppDbContext db, QueueService queue) : ControllerBa
     [HttpGet("card/{code}")]
     public async Task<IActionResult> ScanCard(string code)
     {
-        code = code.Trim();
-        var p = await db.Patients.AsNoTracking().Include(x => x.InsuranceType)
-            .FirstOrDefaultAsync(x => x.CardCode == code);
+        var candidates = PatientCodeGenerator.LookupCandidates(code);
+        if (candidates.Count == 0)
+            return BadRequest(new { message = "Mã bệnh nhân không hợp lệ." });
+        var patients = db.Patients.AsNoTracking().Include(x => x.InsuranceType);
+        var p = await patients.FirstOrDefaultAsync(x => x.CardCode == candidates[0]);
+        if (p == null && candidates.Count > 1)
+            p = await patients.FirstOrDefaultAsync(x => x.CardCode == candidates[1]);
         if (p == null)
             return NotFound(new { message = "Thẻ không tồn tại. Vui lòng liên hệ quầy hỗ trợ." });
         var today = DateOnly.FromDateTime(QueueService.Now);
@@ -69,13 +123,16 @@ public class KioskController(AppDbContext db, QueueService queue) : ControllerBa
             return BadRequest(new { message = "Thẻ đã hết hiệu lực. Vui lòng liên hệ quầy hỗ trợ." });
 
         var existing = await db.QueueTickets.AsNoTracking()
-            .Where(t => t.PatientId == p.Id && t.Status == TicketStatus.Waiting)
-            .Select(t => new { t.Id, t.Number, DoctorName = t.Doctor!.FullName, t.Doctor.Room })
+            .Where(t => t.PatientId == p.Id
+                && (t.Status == TicketStatus.Waiting || t.Status == TicketStatus.InProgress))
+            .OrderByDescending(t => t.Status == TicketStatus.InProgress)
+            .Select(t => new { t.Id, t.Number, status = t.Status.ToString(), DoctorName = t.Doctor!.FullName, t.Doctor.Room })
             .FirstOrDefaultAsync();
 
         return Ok(new
         {
             patientId = p.Id,
+            p.CardCode,
             p.FullName,
             greeting = Greeting.For(p, today),
             insurance = p.InsuranceType!.Name,
@@ -97,60 +154,24 @@ public class KioskController(AppDbContext db, QueueService queue) : ControllerBa
     [HttpPost("tickets")]
     public async Task<IActionResult> Issue(IssueTicketRequest req)
     {
-        var patient = await db.Patients.FirstOrDefaultAsync(p => p.CardCode == req.CardCode.Trim());
+        var candidates = PatientCodeGenerator.LookupCandidates(req.CardCode);
+        if (candidates.Count == 0)
+            return BadRequest(new { message = "Mã bệnh nhân không hợp lệ." });
+        var patient = await db.Patients.FirstOrDefaultAsync(p => p.CardCode == candidates[0]);
+        if (patient == null && candidates.Count > 1)
+            patient = await db.Patients.FirstOrDefaultAsync(p => p.CardCode == candidates[1]);
         if (patient == null) return NotFound(new { message = "Thẻ không tồn tại." });
         var today = DateOnly.FromDateTime(QueueService.Now);
         if (patient.CardExpiry != null && patient.CardExpiry < today)
             return BadRequest(new { message = "Thẻ đã hết hiệu lực." });
 
-        var already = await db.QueueTickets.Include(t => t.Doctor)
-            .FirstOrDefaultAsync(t => t.PatientId == patient.Id && t.Status == TicketStatus.Waiting);
-        if (already != null)
-            return Conflict(new
-            {
-                message = $"Bạn đã có số {already.Number} đang chờ bác sĩ {already.Doctor!.FullName}.",
-                ticket = new { already.Number, doctorName = already.Doctor.FullName, already.Doctor.Room }
-            });
-
-        for (var attempt = 0; attempt < 5; attempt++)
-        {
-            // Phải đang có ca trực chứa thời điểm hiện tại
-            var slot = (await queue.BoardAsync()).FirstOrDefault(b => b.DoctorId == req.DoctorId);
-            if (slot == null)
-                return BadRequest(new { message = "Bác sĩ hiện không có ca trực. Vui lòng chọn bác sĩ khác." });
-
-            var last = await db.QueueTickets
-                .Where(t => t.DoctorId == slot.DoctorId && t.DutyDate == slot.DutyDate && t.ShiftId == slot.ShiftId)
-                .MaxAsync(t => (int?)t.Number) ?? 0;
-            var ticket = new QueueTicket
-            {
-                PatientId = patient.Id, DoctorId = slot.DoctorId, ShiftId = slot.ShiftId,
-                DutyDate = slot.DutyDate, Number = last + 1, Status = TicketStatus.Waiting,
-                IssuedAt = QueueService.Now
-            };
-            db.QueueTickets.Add(ticket);
-            try
-            {
-                await db.SaveChangesAsync();
-            }
-            catch (DbUpdateException)
-            {
-                // Hai máy cùng lấy số: unique index chặn trùng, thử lại với số kế tiếp.
-                db.Entry(ticket).State = EntityState.Detached;
-                continue;
-            }
-            await queue.NotifyAsync(slot.DoctorId);
-            var ahead = await db.QueueTickets.CountAsync(t => t.DoctorId == slot.DoctorId
-                && t.DutyDate == slot.DutyDate && t.ShiftId == slot.ShiftId
-                && t.Status == TicketStatus.Waiting && t.Number < ticket.Number);
-            return Ok(new
-            {
-                number = ticket.Number, doctorName = slot.DoctorName, room = slot.Room,
-                specialty = slot.SpecialtyName, shift = slot.ShiftName, peopleAhead = ahead,
-                currentNumber = slot.CurrentNumber, issuedAt = ticket.IssuedAt
-            });
-        }
-        return StatusCode(503, new { message = "Hệ thống đang bận, vui lòng thử lại." });
+        var result = await queue.IssueTicketAsync(patient.Id, req.DoctorId);
+        if (result.Conflict) return Conflict(new { message = result.Error, ticket = result.Existing });
+        if (result.Error != null)
+            return result.Error.StartsWith("Hệ thống", StringComparison.Ordinal)
+                ? StatusCode(503, new { message = result.Error })
+                : BadRequest(new { message = result.Error });
+        return Ok(result.Ticket);
     }
 }
 

@@ -21,7 +21,11 @@ interface Field {
   options?: Opt[];
   required?: boolean;
   createOnly?: boolean;
+  editOnly?: boolean;
   step?: string;
+  min?: number;
+  max?: number;
+  defaultValue?: string;
 }
 interface Column { header: string; render: (r: Row) => ReactNode; className?: string }
 interface ManagerProps {
@@ -55,13 +59,17 @@ function ResourceManager(p: ManagerProps) {
     void load();
   }, [load]);
 
-  const blank = (): Values => Object.fromEntries(p.fields.map((f) => [f.name, f.options?.[0] ? String(f.options[0].value) : ""]));
+  const blank = (): Values => Object.fromEntries(p.fields.map((f) => [
+    f.name,
+    p.endpoint === "users" && f.name === "password" ? "12345678" : f.defaultValue ?? (f.options?.[0] ? String(f.options[0].value) : ""),
+  ]));
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
     for (const f of p.fields) {
       if (editing.row && f.createOnly) continue;
+      if (!editing.row && f.editOnly) continue;
       if (f.required !== false && f.type !== "select" && !editing.values[f.name]?.trim() && f.required) {
         return toast.error(`Vui lòng nhập: ${f.label}`);
       }
@@ -69,8 +77,11 @@ function ResourceManager(p: ManagerProps) {
     setBusy(true);
     try {
       if (editing.row) await api(`/api/admin/${p.endpoint}/${editing.row.id}`, { method: "PUT", body: p.toPayload(editing.values) });
-      else await api(`/api/admin/${p.endpoint}`, { method: "POST", body: p.toPayload(editing.values) });
-      toast.success("Đã lưu.");
+      else {
+        const result = await api<{ cardCode?: string }>(`/api/admin/${p.endpoint}`, { method: "POST", body: p.toPayload(editing.values) });
+        toast.success(result?.cardCode ? `Đã thêm bệnh nhân với mã ${result.cardCode}.` : "Đã lưu.");
+      }
+      if (editing.row) toast.success("Đã lưu.");
       setEditing(null);
       void load();
     } catch (err) {
@@ -81,7 +92,10 @@ function ResourceManager(p: ManagerProps) {
   };
 
   const remove = async (r: Row) => {
-    if (!confirm("Xóa mục này?")) return;
+    const prompt = p.endpoint === "patients"
+      ? "Xóa hồ sơ bệnh nhân này? Hồ sơ đã có lượt đăng ký hoặc lịch sử khám sẽ được giữ lại."
+      : "Xóa mục này?";
+    if (!confirm(prompt)) return;
     try {
       await api(`/api/admin/${p.endpoint}/${r.id}`, { method: "DELETE" });
       toast.success("Đã xóa.");
@@ -91,7 +105,7 @@ function ResourceManager(p: ManagerProps) {
     }
   };
 
-  const visibleFields = p.fields.filter((f) => !(editing?.row && f.createOnly));
+  const visibleFields = p.fields.filter((f) => !(editing?.row && f.createOnly) && !(!editing?.row && f.editOnly));
 
   return (
     <Card>
@@ -145,7 +159,7 @@ function ResourceManager(p: ManagerProps) {
                       {f.options?.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                     </Select>
                   ) : (
-                    <Input id={`f-${f.name}`} type={f.type ?? "text"} step={f.step} value={editing.values[f.name] ?? ""} onChange={(e) => setEditing({ ...editing, values: { ...editing.values, [f.name]: e.target.value } })} />
+                    <Input id={`f-${f.name}`} type={f.type ?? "text"} step={f.step} min={f.min} max={f.max} value={editing.values[f.name] ?? ""} onChange={(e) => setEditing({ ...editing, values: { ...editing.values, [f.name]: e.target.value } })} />
                   )}
                 </div>
               ))}
@@ -165,7 +179,7 @@ const num = (s: string) => Number(s) || 0;
 const hhmm = (s: string) => (s.length === 5 ? s + ":00" : s);
 const cut = (s: string) => String(s ?? "").slice(0, 5);
 const genderVi = (g: string) => (g === "Male" ? "Nam" : "Nữ");
-const roleVi: Record<string, string> = { Admin: "Quản trị", Doctor: "Bác sĩ", Cashier: "Quầy thuốc/Thu ngân" };
+const roleVi: Record<string, string> = { Admin: "Quản trị", Doctor: "Bác sĩ", Cashier: "Quầy thuốc/Thu ngân", Reception: "Tiếp tân" };
 
 type TabKey = "patients" | "specialties" | "doctors" | "shifts" | "schedules" | "insurance" | "medicines" | "users";
 const TABS: { key: TabKey; label: string }[] = [
@@ -190,7 +204,8 @@ export default function AdminPage() {
       api<Row[]>("/api/admin/doctors"),
       api<Row[]>("/api/admin/shifts"),
       api<Row[]>("/api/admin/insurance-types"),
-    ]).then(([specialties, doctors, shifts, insurance]) => setLk({ specialties, doctors, shifts, insurance })).catch(() => {});
+    ]).then(([specialties, doctors, shifts, insurance]) => setLk({ specialties, doctors, shifts, insurance }))
+      .catch((e) => toast.error(errMsg(e)));
   }, [tab]);
 
   const spOpts = lk.specialties.map((s) => ({ value: s.id, label: s.name }));
@@ -208,9 +223,24 @@ export default function AdminPage() {
 
       {tab === "specialties" && (
         <ResourceManager key="sp" title="Chuyên khoa" endpoint="specialties"
-          columns={[{ header: "Tên", render: (r) => r.name }, { header: "Tiền khám", render: (r) => money(r.consultationFee) }]}
-          fields={[{ name: "name", label: "Tên chuyên khoa", required: true }, { name: "consultationFee", label: "Tiền khám (đ)", type: "number", required: true }]}
-          toPayload={(v) => ({ name: v.name, consultationFee: num(v.consultationFee) })} />
+          columns={[
+            { header: "Tên", render: (r) => r.name },
+            { header: "Tiền khám", render: (r) => money(r.consultationFee) },
+            { header: "Sức chứa/bác sĩ/ca", render: (r) => r.maxPatientsPerDoctorPerShift },
+            { header: "Tối đa online", render: (r) => `${r.onlineCapacityPercent}%` },
+          ]}
+          fields={[
+            { name: "name", label: "Tên chuyên khoa", required: true },
+            { name: "consultationFee", label: "Tiền khám (đ)", type: "number", required: true, min: 0 },
+            { name: "maxPatientsPerDoctorPerShift", label: "Sức chứa mỗi bác sĩ/ca", type: "number", required: true, min: 1, max: 500, defaultValue: "20" },
+            { name: "onlineCapacityPercent", label: "Quota tối đa đặt online (%)", type: "number", required: true, min: 0, max: 100, defaultValue: "40" },
+          ]}
+          toPayload={(v) => ({
+            name: v.name,
+            consultationFee: num(v.consultationFee),
+            maxPatientsPerDoctorPerShift: num(v.maxPatientsPerDoctorPerShift),
+            onlineCapacityPercent: num(v.onlineCapacityPercent),
+          })} />
       )}
 
       {tab === "doctors" && (
@@ -244,20 +274,34 @@ export default function AdminPage() {
       )}
 
       {tab === "medicines" && (
-        <ResourceManager key="me" title="Danh mục thuốc" endpoint="medicines"
-          columns={[{ header: "Tên thuốc", render: (r) => r.name }, { header: "Đơn vị", render: (r) => r.unit }, { header: "Đơn giá", render: (r) => money(r.unitPrice) }]}
-          fields={[{ name: "name", label: "Tên thuốc", required: true }, { name: "unit", label: "Đơn vị (viên, chai...)" }, { name: "unitPrice", label: "Đơn giá (đ)", type: "number", required: true }]}
-          toPayload={(v) => ({ name: v.name, unit: v.unit, unitPrice: num(v.unitPrice) })} />
+        <ResourceManager key="me" title="Danh mục và tồn kho thuốc" endpoint="medicines"
+          columns={[
+            { header: "Tên thuốc", render: (r) => r.name },
+            { header: "Đơn vị", render: (r) => r.unit },
+            { header: "Đơn giá", render: (r) => money(r.unitPrice) },
+            { header: "Tồn kho", render: (r) => (
+              <span className={cn("rounded-full px-2.5 py-0.5 text-xs font-semibold", (r.stockQuantity ?? 0) <= 5 ? "bg-amber-100 text-amber-900" : "bg-slate-100 text-slate-800")}>
+                {r.stockQuantity ?? 0} {r.unit}
+              </span>
+            ) },
+          ]}
+          fields={[
+            { name: "name", label: "Tên thuốc", required: true },
+            { name: "unit", label: "Đơn vị (viên, chai...)" },
+            { name: "unitPrice", label: "Đơn giá (đ)", type: "number", required: true },
+            { name: "stockQuantity", label: "Số lượng tồn kho", type: "number", required: true, min: 0, defaultValue: "100" },
+          ]}
+          toPayload={(v) => ({ name: v.name, unit: v.unit, unitPrice: num(v.unitPrice), stockQuantity: num(v.stockQuantity) })} />
       )}
 
       {tab === "users" && (
         <ResourceManager key={`us${docOpts.length}`} title="Tài khoản nhân viên" endpoint="users" allowEdit={false}
           columns={[{ header: "Tên đăng nhập", render: (r) => r.username }, { header: "Họ tên", render: (r) => r.fullName }, { header: "Vai trò", render: (r) => roleVi[r.role] }]}
           fields={[
-            { name: "username", label: "Tên đăng nhập", required: true },
+            { name: "username", label: "Mã nhân viên (ví dụ: NV013)", required: true },
             { name: "password", label: "Mật khẩu (≥ 6 ký tự)", type: "password", required: true },
             { name: "fullName", label: "Họ tên", required: true },
-            { name: "role", label: "Vai trò", type: "select", required: true, options: [{ value: "Doctor", label: "Bác sĩ" }, { value: "Cashier", label: "Quầy thuốc/Thu ngân" }, { value: "Admin", label: "Quản trị" }] },
+            { name: "role", label: "Vai trò", type: "select", required: true, options: [{ value: "Doctor", label: "Bác sĩ" }, { value: "Reception", label: "Tiếp tân" }, { value: "Cashier", label: "Quầy thuốc/Thu ngân" }, { value: "Admin", label: "Quản trị" }] },
             { name: "doctorId", label: "Gắn với bác sĩ (nếu vai trò bác sĩ)", type: "select", options: docOpts, required: false },
           ]}
           toPayload={(v) => ({ username: v.username, password: v.password, fullName: v.fullName, role: v.role, doctorId: v.doctorId ? num(v.doctorId) : null })} />
@@ -276,8 +320,14 @@ const healthFields: Field[] = [
   { name: "weightKg", label: "Cân nặng (kg)", type: "number", step: "0.1", required: true },
   { name: "heightCm", label: "Chiều cao (cm)", type: "number", step: "0.1", required: true },
   { name: "heartRate", label: "Nhịp tim (bpm)", type: "number", required: true },
+  { name: "systolicBloodPressure", label: "Huyết áp tâm thu (mmHg)", type: "number", required: false },
+  { name: "diastolicBloodPressure", label: "Huyết áp tâm trương (mmHg)", type: "number", required: false },
 ];
-const healthPayload = (v: Values) => ({ bloodType: v.bloodType, rh: v.rh, weightKg: num(v.weightKg), heightCm: num(v.heightCm), heartRate: num(v.heartRate) });
+const healthPayload = (v: Values) => ({
+  bloodType: v.bloodType, rh: v.rh, weightKg: num(v.weightKg), heightCm: num(v.heightCm), heartRate: num(v.heartRate),
+  systolicBloodPressure: v.systolicBloodPressure ? num(v.systolicBloodPressure) : null,
+  diastolicBloodPressure: v.diastolicBloodPressure ? num(v.diastolicBloodPressure) : null,
+});
 
 function PatientsTab({ insOpts }: { insOpts: Opt[] }) {
   const [healthFor, setHealthFor] = useState<Row | null>(null);
@@ -291,9 +341,16 @@ function PatientsTab({ insOpts }: { insOpts: Opt[] }) {
           { header: "Giới tính", render: (r) => genderVi(r.gender) },
           { header: "SĐT", render: (r) => r.phone },
           { header: "Bảo hiểm", render: (r) => r.insurance },
+          { header: "Hạn thẻ", render: (r) => {
+            if (!r.cardExpiry) return <span className="text-muted-foreground">Không thời hạn</span>;
+            const expired = String(r.cardExpiry) < new Date().toISOString().slice(0, 10);
+            return <span className={cn("rounded-full px-2 py-1 text-xs font-medium", expired ? "bg-destructive/10 text-destructive" : "bg-success/10 text-success")}>
+              {expired ? "Đã hết hạn" : "Còn hạn"} · {fmtDate(r.cardExpiry)}
+            </span>;
+          } },
         ]}
         fields={[
-          { name: "cardCode", label: "Mã thẻ", required: true },
+          { name: "cardCode", label: "Mã thẻ (tự tạo khi thêm mới)", required: true, editOnly: true },
           { name: "fullName", label: "Họ tên", required: true },
           { name: "dateOfBirth", label: "Ngày sinh", type: "date", required: true },
           { name: "gender", label: "Giới tính", type: "select", required: true, options: [{ value: "Male", label: "Nam" }, { value: "Female", label: "Nữ" }] },
@@ -306,7 +363,8 @@ function PatientsTab({ insOpts }: { insOpts: Opt[] }) {
         ]}
         toForm={(r) => ({ cardCode: r.cardCode, fullName: r.fullName, dateOfBirth: r.dateOfBirth, gender: r.gender, address: r.address ?? "", phone: r.phone ?? "", familyPhone: r.familyPhone ?? "", insuranceTypeId: String(r.insuranceTypeId), cardExpiry: r.cardExpiry ?? "" })}
         toPayload={(v) => ({
-          cardCode: v.cardCode, fullName: v.fullName, dateOfBirth: v.dateOfBirth, gender: v.gender, address: v.address,
+          ...(v.cardCode ? { cardCode: v.cardCode } : {}),
+          fullName: v.fullName, dateOfBirth: v.dateOfBirth, gender: v.gender, address: v.address,
           phone: v.phone, familyPhone: v.familyPhone, insuranceTypeId: num(v.insuranceTypeId), cardExpiry: v.cardExpiry || null,
           health: v.weightKg ? healthPayload(v) : null,
         })}
@@ -320,7 +378,10 @@ function PatientsTab({ insOpts }: { insOpts: Opt[] }) {
 
 function HealthDialog({ patient, onClose }: { patient: Row; onClose: () => void }) {
   const [rows, setRows] = useState<Row[]>([]);
-  const [v, setV] = useState<Values>({ bloodType: "O", rh: "Positive", weightKg: "", heightCm: "", heartRate: "" });
+  const [v, setV] = useState<Values>({
+    bloodType: "O", rh: "Positive", weightKg: "", heightCm: "", heartRate: "",
+    systolicBloodPressure: "", diastolicBloodPressure: "",
+  });
   const load = useCallback(async () => {
     try { setRows(await api<Row[]>(`/api/admin/patients/${patient.id}/health`)); } catch (e) { toast.error(errMsg(e)); }
   }, [patient.id]);
@@ -329,9 +390,12 @@ function HealthDialog({ patient, onClose }: { patient: Row; onClose: () => void 
   const add = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!v.weightKg || !v.heightCm || !v.heartRate) return toast.error("Vui lòng nhập đủ các chỉ số.");
+    if (!!v.systolicBloodPressure !== !!v.diastolicBloodPressure)
+      return toast.error("Nhập cả hai chỉ số huyết áp hoặc để trống cả hai.");
     try {
       await api(`/api/admin/patients/${patient.id}/health`, { body: healthPayload(v) });
       toast.success("Đã thêm bản ghi mới (giữ lại bản cũ).");
+      setV({ bloodType: "O", rh: "Positive", weightKg: "", heightCm: "", heartRate: "", systolicBloodPressure: "", diastolicBloodPressure: "" });
       void load();
     } catch (err) { toast.error(errMsg(err)); }
   };
@@ -339,7 +403,7 @@ function HealthDialog({ patient, onClose }: { patient: Row; onClose: () => void 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent title={`Thông tin y tế – ${patient.fullName}`} description="Mỗi lần cập nhật hằng năm thêm một bản ghi mới." className="sm:max-w-2xl">
-        <form onSubmit={add} className="grid gap-3 sm:grid-cols-5">
+        <form onSubmit={add} className="grid gap-3 sm:grid-cols-3">
           {healthFields.map((f) => (
             <div key={f.name} className="flex flex-col gap-1.5">
               <Label className="text-xs">{f.label}</Label>
@@ -352,10 +416,10 @@ function HealthDialog({ patient, onClose }: { patient: Row; onClose: () => void 
               )}
             </div>
           ))}
-          <div className="sm:col-span-5 flex justify-end"><Button>Thêm bản ghi mới</Button></div>
+          <div className="sm:col-span-3 flex justify-end"><Button>Thêm bản ghi mới</Button></div>
         </form>
         <Table>
-          <TableHeader><TableRow><TableHead>Ngày</TableHead><TableHead>Nhóm máu</TableHead><TableHead>Cân nặng</TableHead><TableHead>Chiều cao</TableHead><TableHead>Nhịp tim</TableHead></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHead>Ngày</TableHead><TableHead>Nhóm máu</TableHead><TableHead>Cân nặng</TableHead><TableHead>Chiều cao</TableHead><TableHead>Nhịp tim</TableHead><TableHead>Huyết áp</TableHead></TableRow></TableHeader>
           <TableBody>
             {rows.map((r) => (
               <TableRow key={r.id}>
@@ -364,6 +428,7 @@ function HealthDialog({ patient, onClose }: { patient: Row; onClose: () => void 
                 <TableCell>{r.weightKg} kg</TableCell>
                 <TableCell>{r.heightCm} cm</TableCell>
                 <TableCell>{r.heartRate}</TableCell>
+                <TableCell>{r.systolicBloodPressure != null ? `${r.systolicBloodPressure}/${r.diastolicBloodPressure} mmHg` : "—"}</TableCell>
               </TableRow>
             ))}
           </TableBody>

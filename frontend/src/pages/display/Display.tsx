@@ -1,20 +1,27 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { HeartPulse, Home, Users } from "lucide-react";
+import { AlertCircle, HeartPulse, Home, LoaderCircle, RefreshCw, Users } from "lucide-react";
+import { homeFor, useAuth } from "@/auth";
 import { Button } from "@/components/ui/button";
-import { api, type DoctorBoardItem } from "@/lib/api";
+import { api, errMsg, type DoctorBoardItem } from "@/lib/api";
 import { useQueueUpdates } from "@/lib/signalr";
 
 /** Màn hình số thứ tự đang gọi đặt tại phòng khám. Tự cập nhật qua SignalR. */
 export default function Display() {
+  const { user } = useAuth();
   const [board, setBoard] = useState<DoctorBoardItem[]>([]);
   const [now, setNow] = useState(new Date());
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   const load = useCallback(async () => {
     try {
       setBoard(await api<DoctorBoardItem[]>("/api/display/board"));
-    } catch {
-      /* giữ dữ liệu cũ */
+      setError("");
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -42,14 +49,26 @@ export default function Display() {
         </div>
         <div className="flex items-center gap-4">
           <div className="text-3xl font-semibold tabular-nums">{now.toLocaleTimeString("vi-VN")}</div>
-          <Button asChild variant="ghost" size="icon" className="text-white hover:bg-white/10 hover:text-white">
-            <Link to="/"><Home /></Link>
+          <Button asChild variant="ghost" size="icon" className="text-white hover:bg-white/10 hover:text-white" title={user ? "Quay lại phân hệ nhân viên" : "Trang chủ"}>
+            <Link to={user ? homeFor(user.role) : "/"}><Home /></Link>
           </Button>
         </div>
       </header>
 
+      {error && (
+        <div role="alert" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-400/30 bg-rose-400/10 p-4 text-sm text-rose-100">
+          <span className="flex items-center gap-2"><AlertCircle className="size-4 shrink-0" /> {error}</span>
+          <Button variant="ghost" size="sm" className="text-white hover:bg-white/10 hover:text-white" onClick={() => void load()}>
+            <RefreshCw /> Thử lại
+          </Button>
+        </div>
+      )}
+
       {groups.length === 0 && (
-        <div className="mt-24 text-center text-2xl text-slate-400">Hiện chưa có bác sĩ nào đang trực.</div>
+        <div className="mt-24 flex flex-col items-center gap-3 text-center text-2xl text-slate-400">
+          {loading ? <><LoaderCircle className="size-8 animate-spin" /><span className="text-base">Đang tải bảng gọi số...</span></> :
+            error ? <span className="text-base">Chưa thể tải bảng gọi số.</span> : "Hiện chưa có bác sĩ nào đang trực."}
+        </div>
       )}
 
       <div className="space-y-6">

@@ -1,9 +1,16 @@
 const TOKEN_KEY = "ehc_token";
+const PATIENT_TOKEN_KEY = "ehc_patient_token";
 
 export const tokenStore = {
   get: () => localStorage.getItem(TOKEN_KEY),
   set: (t: string) => localStorage.setItem(TOKEN_KEY, t),
   clear: () => localStorage.removeItem(TOKEN_KEY),
+};
+
+export const patientTokenStore = {
+  get: () => localStorage.getItem(PATIENT_TOKEN_KEY),
+  set: (t: string) => localStorage.setItem(PATIENT_TOKEN_KEY, t),
+  clear: () => localStorage.removeItem(PATIENT_TOKEN_KEY),
 };
 
 export class ApiError extends Error {
@@ -16,12 +23,12 @@ export class ApiError extends Error {
   }
 }
 
-type Opts = { method?: string; body?: unknown };
+type Opts = { method?: string; body?: unknown; token?: string | null; isPatient?: boolean };
 
 export async function api<T = unknown>(path: string, opts: Opts = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
-  const token = tokenStore.get();
+  const token = opts.token !== undefined ? opts.token : opts.isPatient ? patientTokenStore.get() : tokenStore.get();
   if (token) headers.Authorization = `Bearer ${token}`;
 
   let res: Response;
@@ -47,8 +54,12 @@ export async function api<T = unknown>(path: string, opts: Opts = {}): Promise<T
   }
   if (!res.ok) {
     if (res.status === 401 && token) {
-      tokenStore.clear();
-      window.location.href = "/login";
+      if (opts.isPatient) {
+        patientTokenStore.clear();
+      } else {
+        tokenStore.clear();
+        window.location.href = "/login";
+      }
     }
     const serverMsg =
       data && typeof data === "object" && "message" in data ? String((data as { message: unknown }).message) : "";
@@ -58,8 +69,12 @@ export async function api<T = unknown>(path: string, opts: Opts = {}): Promise<T
   return data as T;
 }
 
+export function patientApi<T = unknown>(path: string, opts: Omit<Opts, "isPatient"> = {}): Promise<T> {
+  return api<T>(path, { ...opts, isPatient: true });
+}
+
 // ---------- Types
-export type Role = "Admin" | "Doctor" | "Cashier";
+export type Role = "Admin" | "Doctor" | "Cashier" | "Reception";
 export interface AuthUser {
   id: number;
   fullName: string;
@@ -87,6 +102,8 @@ export interface DoctorBoardItem {
   currentNumber: number | null;
   waitingCount: number;
   lastIssuedNumber: number;
+  remainingCapacity: number;
+  maxCapacity: number;
 }
 
 export interface Medicine {
@@ -94,6 +111,7 @@ export interface Medicine {
   name: string;
   unit: string;
   unitPrice: number;
+  stockQuantity?: number;
 }
 
 export const errMsg = (e: unknown) => (e instanceof Error ? e.message : "Đã xảy ra lỗi.");

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { BellRing, FileText, History, Plus, Trash2, UserX, AlertTriangle } from "lucide-react";
+import { AlertTriangle, BellRing, FileText, History, LoaderCircle, Plus, Printer, RefreshCw, Trash2, UserX } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,6 +32,8 @@ interface Health {
   weightKg: number;
   heightCm: number;
   heartRate: number;
+  systolicBloodPressure: number | null;
+  diastolicBloodPressure: number | null;
   updatedOn: string;
 }
 interface QueueState {
@@ -40,7 +42,7 @@ interface QueueState {
   shifts: string[];
   current: { ticket: Ticket; health: Health | null; hasVisit: boolean } | null;
   waiting: Ticket[];
-  staleWaiting: number;
+  staleUnexamined: number;
 }
 interface Line {
   medicineId: string;
@@ -56,6 +58,7 @@ interface HistoryItem {
   code: string;
   visitDate: string;
   diagnosis: string;
+  advice: string;
   doctor: string;
   specialty: string;
   items: { medicine: string; unit: string; morning: number; noon: number; afternoon: number; evening: number; mealTiming: string; quantity: number }[];
@@ -68,28 +71,34 @@ export default function DoctorPage() {
   const [q, setQ] = useState<QueueState | null>(null);
   const [medicines, setMedicines] = useState<Medicine[]>([]);
   const [diagnosis, setDiagnosis] = useState("");
+  const [advice, setAdvice] = useState("");
   const [lines, setLines] = useState<Line[]>([]);
   const [savedCode, setSavedCode] = useState<Record<number, string>>({});
   const [history, setHistory] = useState<HistoryItem[] | null>(null);
+  const [printVisit, setPrintVisit] = useState<HistoryItem | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [skippingId, setSkippingId] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     try {
       setQ(await api<QueueState>("/api/doctor/queue"));
+      setLoadError("");
     } catch (e) {
-      toast.error(errMsg(e));
+      setLoadError(errMsg(e));
     }
   }, []);
 
   useEffect(() => {
     void load();
-    api<Medicine[]>("/api/doctor/medicines").then(setMedicines).catch(() => {});
+    api<Medicine[]>("/api/doctor/medicines").then(setMedicines).catch((e) => toast.error(errMsg(e)));
   }, [load]);
   useQueueUpdates(load); // có người lấy số mới là danh sách chờ tự cập nhật
 
   const currentId = q?.current?.ticket.id;
   useEffect(() => {
     setDiagnosis("");
+    setAdvice("");
     setLines([]);
   }, [currentId]);
 
@@ -112,10 +121,13 @@ export default function DoctorPage() {
 
   const skip = async (t: Ticket) => {
     if (!confirm(`Bỏ qua số ${t.number} – ${t.patient.fullName} (vắng mặt)?`)) return;
+    setSkippingId(t.id);
     try {
       setQ(await api<QueueState>(`/api/doctor/tickets/${t.id}/skip`, { method: "POST" }));
     } catch (e) {
       toast.error(errMsg(e));
+    } finally {
+      setSkippingId(null);
     }
   };
 
@@ -123,12 +135,15 @@ export default function DoctorPage() {
     if (!q?.current) return;
     if (!diagnosis.trim()) return toast.error("Vui lòng nhập bệnh chẩn đoán.");
     if (lines.some((l) => !l.medicineId)) return toast.error("Hãy chọn thuốc cho mọi dòng đơn hoặc xóa dòng trống.");
+    if (lines.some((l) => (Number(l.morning) || 0) + (Number(l.noon) || 0) + (Number(l.afternoon) || 0) + (Number(l.evening) || 0) <= 0))
+      return toast.error("Mỗi thuốc trong đơn cần có ít nhất một cữ uống (Sáng/Trưa/Chiều/Tối) lớn hơn 0.");
     setBusy(true);
     try {
       const r = await api<{ id: number; code: string }>("/api/doctor/visits", {
         body: {
           ticketId: q.current.ticket.id,
           diagnosis,
+          advice,
           items: lines.map((l) => ({
             medicineId: Number(l.medicineId),
             morning: Number(l.morning) || 0,
@@ -158,10 +173,33 @@ export default function DoctorPage() {
     }
   };
 
+  const printPrescription = async (patientId: number) => {
+    try {
+      const visits = await api<HistoryItem[]>(`/api/doctor/patients/${patientId}/history`);
+      const visit = visits[0];
+      if (!visit) return toast.error("Không tìm thấy phiếu khám để in.");
+      setPrintVisit(visit);
+      window.setTimeout(() => window.print(), 100);
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
   const setLine = (i: number, patch: Partial<Line>) =>
     setLines((ls) => ls.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
 
-  if (!q) return <div className="text-muted-foreground">Đang tải...</div>;
+  if (!q) return (
+    <div className="flex min-h-56 flex-col items-center justify-center gap-3 text-center">
+      {loadError ? (
+        <>
+          <p className="text-sm text-destructive">{loadError}</p>
+          <Button variant="outline" onClick={() => void load()}><RefreshCw /> Thử tải lại</Button>
+        </>
+      ) : (
+        <><LoaderCircle className="size-6 animate-spin text-primary" /><p className="text-sm text-muted-foreground">Đang tải phòng khám...</p></>
+      )}
+    </div>
+  );
   const cur = q.current;
   const code = cur ? savedCode[cur.ticket.id] : undefined;
   const locked = !!cur && (cur.hasVisit || !!code);
@@ -184,9 +222,16 @@ export default function DoctorPage() {
           </CardContent>
         </Card>
 
-        {q.staleWaiting > 0 && (
+        {loadError && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+            <span>{loadError} Đang hiển thị dữ liệu gần nhất.</span>
+            <Button size="sm" variant="outline" onClick={() => void load()}><RefreshCw /> Tải lại</Button>
+          </div>
+        )}
+
+        {q.staleUnexamined > 0 && (
           <div className="flex items-center gap-2 rounded-xl border border-warning bg-warning/20 p-3 text-sm">
-            <AlertTriangle className="size-4" /> Còn <b>{q.staleWaiting}</b> bệnh nhân chờ từ ca trực đã kết thúc. Vui lòng xử lý theo quy định của bệnh viện.
+            <AlertTriangle className="size-4" /> Còn <b>{q.staleUnexamined}</b> bệnh nhân chưa khám từ ca trước; hệ thống sẽ tự chuyển sang bác sĩ cùng chuyên khoa khi ca đang trực còn sức chứa.
           </div>
         )}
 
@@ -209,9 +254,10 @@ export default function DoctorPage() {
                     {genderVi(cur.ticket.patient.gender)} · {cur.ticket.patient.age} tuổi (sinh {fmtDate(cur.ticket.patient.dateOfBirth)}) · {cur.ticket.patient.insurance} · SĐT {cur.ticket.patient.phone} · Thẻ {cur.ticket.patient.cardCode}
                   </CardDescription>
                 </div>
-                <Button variant="outline" size="sm" onClick={() => void openHistory(cur.ticket.patient.patientId)}>
-                  <History /> Lịch sử khám
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  {locked && <Button variant="outline" size="sm" onClick={() => void printPrescription(cur.ticket.patient.patientId)}><Printer /> In đơn thuốc</Button>}
+                  <Button variant="outline" size="sm" onClick={() => void openHistory(cur.ticket.patient.patientId)}><History /> Lịch sử khám</Button>
+                </div>
               </CardHeader>
               {cur.health && (
                 <CardContent>
@@ -220,6 +266,8 @@ export default function DoctorPage() {
                     <div>Cân nặng: <b>{cur.health.weightKg} kg</b></div>
                     <div>Chiều cao: <b>{cur.health.heightCm} cm</b></div>
                     <div>Nhịp tim: <b>{cur.health.heartRate} bpm</b></div>
+                    {cur.health.systolicBloodPressure != null && cur.health.diastolicBloodPressure != null &&
+                      <div>Huyết áp: <b>{cur.health.systolicBloodPressure}/{cur.health.diastolicBloodPressure} mmHg</b></div>}
                     <div className="text-muted-foreground">Cập nhật {fmtDate(cur.health.updatedOn)}</div>
                   </div>
                 </CardContent>
@@ -240,6 +288,10 @@ export default function DoctorPage() {
                   <Label htmlFor="dx">Bệnh chẩn đoán *</Label>
                   <Textarea id="dx" disabled={locked} value={diagnosis} onChange={(e) => setDiagnosis(e.target.value)} placeholder="VD: Viêm họng cấp" />
                 </div>
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="advice">Lời dặn (tùy chọn)</Label>
+                  <Textarea id="advice" maxLength={1000} disabled={locked} value={advice} onChange={(e) => setAdvice(e.target.value)} placeholder="Ví dụ: giảm muối, tái khám sau 30 ngày" />
+                </div>
 
                 <div className="flex items-center justify-between">
                   <Label>Đơn thuốc ({lines.length} thuốc)</Label>
@@ -255,7 +307,9 @@ export default function DoctorPage() {
                       <Select disabled={locked} value={l.medicineId} onChange={(e) => setLine(i, { medicineId: e.target.value })}>
                         <option value="">-- Chọn thuốc --</option>
                         {medicines.map((m) => (
-                          <option key={m.id} value={m.id}>{m.name} ({m.unit})</option>
+                          <option key={m.id} value={m.id}>
+                            {m.name} ({m.unit}) {m.stockQuantity !== undefined ? `· Kho: ${m.stockQuantity}` : ""}
+                          </option>
                         ))}
                       </Select>
                     </div>
@@ -307,8 +361,8 @@ export default function DoctorPage() {
                 <div className="truncate font-medium">{t.patient.fullName}</div>
                 <div className="text-xs text-muted-foreground">{t.patient.age} tuổi · {t.patient.insurance}</div>
               </div>
-              <Button size="icon" variant="ghost" title="Bỏ qua (vắng mặt)" onClick={() => void skip(t)}>
-                <UserX />
+              <Button size="icon" variant="ghost" title="Bỏ qua (vắng mặt)" disabled={skippingId !== null} onClick={() => void skip(t)}>
+                {skippingId === t.id ? <LoaderCircle className="animate-spin" /> : <UserX />}
               </Button>
             </div>
           ))}
@@ -327,6 +381,7 @@ export default function DoctorPage() {
                 </div>
                 <div className="mt-1">{h.doctor}</div>
                 <div className="mt-1"><b>Chẩn đoán:</b> {h.diagnosis}</div>
+                {h.advice && <div className="mt-1"><b>Lời dặn:</b> {h.advice}</div>}
                 {h.items.length > 0 && (
                   <ul className="mt-2 list-disc pl-5 text-muted-foreground">
                     {h.items.map((it, i) => (
@@ -341,6 +396,33 @@ export default function DoctorPage() {
           </div>
         </DialogContent>
       </Dialog>
+      {printVisit && cur && (
+        <section className="print-area hidden p-8 text-slate-950 print:block">
+          <div className="mx-auto max-w-3xl">
+            <header className="border-b-2 border-slate-800 pb-4 text-center">
+              <p className="text-sm font-semibold uppercase tracking-widest">eHealthCare · Phiếu khám bệnh</p>
+              <h1 className="mt-2 text-2xl font-bold">ĐƠN THUỐC</h1>
+              <p className="mt-1 text-sm">{fmtDateTime(printVisit.visitDate)}</p>
+            </header>
+            <div className="grid gap-2 border-b py-4 text-sm sm:grid-cols-2">
+              <p><b>Bệnh nhân:</b> {cur.ticket.patient.fullName}</p><p><b>Mã bệnh nhân:</b> {cur.ticket.patient.cardCode}</p>
+              <p><b>Ngày sinh:</b> {fmtDate(cur.ticket.patient.dateOfBirth)}</p><p><b>Bác sĩ:</b> {printVisit.doctor}</p>
+              <p className="sm:col-span-2"><b>Chẩn đoán:</b> {printVisit.diagnosis}</p>
+              {printVisit.advice && <p className="sm:col-span-2"><b>Lời dặn:</b> {printVisit.advice}</p>}
+            </div>
+            {printVisit.items.length ? <table className="mt-4 w-full border-collapse text-sm">
+              <thead><tr className="border-b text-left"><th className="py-2">Thuốc</th><th>Liều dùng sáng / trưa / chiều / tối</th><th>Cách dùng</th><th>Số lượng</th></tr></thead>
+              <tbody>{printVisit.items.map((item, index) => <tr key={index} className="border-b align-top">
+                <td className="py-2 pr-3 font-medium">{item.medicine}</td>
+                <td className="py-2 pr-3">{item.morning} / {item.noon} / {item.afternoon} / {item.evening}</td>
+                <td className="py-2 pr-3">{item.mealTiming === "BeforeMeal" ? "Trước ăn" : "Sau ăn"}</td>
+                <td className="py-2">{item.quantity} {item.unit}</td>
+              </tr>)}</tbody>
+            </table> : <p className="mt-4 text-sm">Không kê thuốc.</p>}
+            <p className="mt-10 text-right text-sm">Bác sĩ điều trị<br /><br /><b>{printVisit.doctor}</b></p>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

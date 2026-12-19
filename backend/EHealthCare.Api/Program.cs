@@ -17,6 +17,9 @@ builder.Services.AddDbContext<AppDbContext>(o =>
     o.UseMySql(conn, new MySqlServerVersion(new Version(8, 0, 0))));
 
 builder.Services.AddScoped<QueueService>();
+builder.Services.AddSingleton(new LoginLockout());
+builder.Services.AddScoped<QueueCarryoverService>();
+builder.Services.AddHostedService<AppointmentExpiryService>();
 builder.Services.AddSignalR();
 builder.Services.AddControllers()
     .AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));

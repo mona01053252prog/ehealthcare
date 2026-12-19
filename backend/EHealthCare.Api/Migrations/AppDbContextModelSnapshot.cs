@@ -57,7 +57,70 @@ namespace EHealthCare.Api.Migrations
                     b.HasIndex("Username")
                         .IsUnique();
 
-                    b.ToTable("Users");
+                    b.ToTable("Users", (string)null);
+                });
+
+            modelBuilder.Entity("EHealthCare.Api.Models.Appointment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateOnly>("AppointmentDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime?>("CheckedInAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<decimal>("DepositAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int>("DepositStatus")
+                        .HasColumnType("int");
+
+                    b.Property<int>("DoctorId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("PatientId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("QueueTicketId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ShiftId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("DoctorId");
+
+                    b.HasIndex("PatientId");
+
+                    b.HasIndex("QueueTicketId")
+                        .IsUnique();
+
+                    b.HasIndex("ShiftId");
+
+                    b.HasIndex("AppointmentDate", "DoctorId", "ShiftId", "Status");
+
+                    b.ToTable("Appointments", (string)null);
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.Doctor", b =>
@@ -85,7 +148,7 @@ namespace EHealthCare.Api.Migrations
 
                     b.HasIndex("SpecialtyId");
 
-                    b.ToTable("Doctors");
+                    b.ToTable("Doctors", (string)null);
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.DutySchedule", b =>
@@ -112,7 +175,7 @@ namespace EHealthCare.Api.Migrations
                     b.HasIndex("DoctorId", "Date", "ShiftId")
                         .IsUnique();
 
-                    b.ToTable("DutySchedules");
+                    b.ToTable("DutySchedules", (string)null);
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.HealthRecord", b =>
@@ -127,6 +190,12 @@ namespace EHealthCare.Api.Migrations
                         .IsRequired()
                         .HasMaxLength(5)
                         .HasColumnType("varchar(5)");
+
+                    b.Property<int?>("DiastolicBloodPressure")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("SystolicBloodPressure")
+                        .HasColumnType("int");
 
                     b.Property<int>("HeartRate")
                         .HasColumnType("int");
@@ -152,7 +221,7 @@ namespace EHealthCare.Api.Migrations
 
                     b.HasIndex("PatientId");
 
-                    b.ToTable("HealthRecords");
+                    b.ToTable("HealthRecords", (string)null);
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.InsuranceType", b =>
@@ -182,7 +251,7 @@ namespace EHealthCare.Api.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("InsuranceTypes");
+                    b.ToTable("InsuranceTypes", (string)null);
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.Invoice", b =>
@@ -199,6 +268,14 @@ namespace EHealthCare.Api.Migrations
                     b.Property<decimal>("ConsultationFee")
                         .HasPrecision(18)
                         .HasColumnType("decimal(18)");
+
+                    b.Property<decimal>("DepositApplied")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal>("DepositRefunded")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
 
                     b.Property<decimal>("InsuranceCovered")
                         .HasPrecision(18)
@@ -227,7 +304,7 @@ namespace EHealthCare.Api.Migrations
                     b.HasIndex("MedicalVisitId")
                         .IsUnique();
 
-                    b.ToTable("Invoices");
+                    b.ToTable("Invoices", (string)null);
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.MedicalVisit", b =>
@@ -242,6 +319,11 @@ namespace EHealthCare.Api.Migrations
                         .IsRequired()
                         .HasMaxLength(30)
                         .HasColumnType("varchar(30)");
+
+                    b.Property<string>("Advice")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("varchar(1000)");
 
                     b.Property<string>("Diagnosis")
                         .IsRequired()
@@ -277,7 +359,7 @@ namespace EHealthCare.Api.Migrations
 
                     b.HasIndex("TicketId");
 
-                    b.ToTable("MedicalVisits");
+                    b.ToTable("MedicalVisits", (string)null);
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.Medicine", b =>
@@ -293,6 +375,11 @@ namespace EHealthCare.Api.Migrations
                         .HasMaxLength(150)
                         .HasColumnType("varchar(150)");
 
+                    b.Property<int>("StockQuantity")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(100);
+
                     b.Property<string>("Unit")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -304,7 +391,7 @@ namespace EHealthCare.Api.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("Medicines");
+                    b.ToTable("Medicines", (string)null);
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.Patient", b =>
@@ -344,7 +431,17 @@ namespace EHealthCare.Api.Migrations
                     b.Property<int>("Gender")
                         .HasColumnType("int");
 
+                    b.Property<string>("PinHash")
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)");
+
                     b.Property<int>("InsuranceTypeId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("PendingInsuranceRequestedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<int?>("PendingInsuranceTypeId")
                         .HasColumnType("int");
 
                     b.Property<string>("Phone")
@@ -359,7 +456,9 @@ namespace EHealthCare.Api.Migrations
 
                     b.HasIndex("InsuranceTypeId");
 
-                    b.ToTable("Patients");
+                    b.HasIndex("PendingInsuranceTypeId");
+
+                    b.ToTable("Patients", (string)null);
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.PrescriptionItem", b =>
@@ -377,6 +476,9 @@ namespace EHealthCare.Api.Migrations
                     b.Property<decimal>("Evening")
                         .HasPrecision(18)
                         .HasColumnType("decimal(18)");
+
+                    b.Property<bool>("IsExternalPurchase")
+                        .HasColumnType("tinyint(1)");
 
                     b.Property<int>("MealTiming")
                         .HasColumnType("int");
@@ -404,7 +506,7 @@ namespace EHealthCare.Api.Migrations
 
                     b.HasIndex("MedicineId");
 
-                    b.ToTable("PrescriptionItems");
+                    b.ToTable("PrescriptionItems", (string)null);
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.QueueTicket", b =>
@@ -439,16 +541,21 @@ namespace EHealthCare.Api.Migrations
                     b.Property<int>("Status")
                         .HasColumnType("int");
 
+                    b.Property<int?>("TransferredToTicketId")
+                        .HasColumnType("int");
+
                     b.HasKey("Id");
 
                     b.HasIndex("PatientId");
 
                     b.HasIndex("ShiftId");
 
+                    b.HasIndex("TransferredToTicketId");
+
                     b.HasIndex("DoctorId", "DutyDate", "ShiftId", "Number")
                         .IsUnique();
 
-                    b.ToTable("QueueTickets");
+                    b.ToTable("QueueTickets", (string)null);
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.Shift", b =>
@@ -472,7 +579,7 @@ namespace EHealthCare.Api.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("Shifts");
+                    b.ToTable("Shifts", (string)null);
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.Specialty", b =>
@@ -487,14 +594,24 @@ namespace EHealthCare.Api.Migrations
                         .HasPrecision(18)
                         .HasColumnType("decimal(18)");
 
+                    b.Property<int>("MaxPatientsPerDoctorPerShift")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(20);
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("varchar(100)");
 
+                    b.Property<int>("OnlineCapacityPercent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(40);
+
                     b.HasKey("Id");
 
-                    b.ToTable("Specialties");
+                    b.ToTable("Specialties", (string)null);
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.AppUser", b =>
@@ -505,6 +622,40 @@ namespace EHealthCare.Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Doctor");
+                });
+
+            modelBuilder.Entity("EHealthCare.Api.Models.Appointment", b =>
+                {
+                    b.HasOne("EHealthCare.Api.Models.Doctor", "Doctor")
+                        .WithMany()
+                        .HasForeignKey("DoctorId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("EHealthCare.Api.Models.Patient", "Patient")
+                        .WithMany()
+                        .HasForeignKey("PatientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("EHealthCare.Api.Models.QueueTicket", "QueueTicket")
+                        .WithOne("Appointment")
+                        .HasForeignKey("EHealthCare.Api.Models.Appointment", "QueueTicketId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("EHealthCare.Api.Models.Shift", "Shift")
+                        .WithMany()
+                        .HasForeignKey("ShiftId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Doctor");
+
+                    b.Navigation("Patient");
+
+                    b.Navigation("QueueTicket");
+
+                    b.Navigation("Shift");
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.Doctor", b =>
@@ -593,7 +744,14 @@ namespace EHealthCare.Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("EHealthCare.Api.Models.InsuranceType", "PendingInsuranceType")
+                        .WithMany()
+                        .HasForeignKey("PendingInsuranceTypeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("InsuranceType");
+
+                    b.Navigation("PendingInsuranceType");
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.PrescriptionItem", b =>
@@ -635,11 +793,18 @@ namespace EHealthCare.Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("EHealthCare.Api.Models.QueueTicket", "TransferredToTicket")
+                        .WithMany()
+                        .HasForeignKey("TransferredToTicketId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Doctor");
 
                     b.Navigation("Patient");
 
                     b.Navigation("Shift");
+
+                    b.Navigation("TransferredToTicket");
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.MedicalVisit", b =>
@@ -652,6 +817,11 @@ namespace EHealthCare.Api.Migrations
             modelBuilder.Entity("EHealthCare.Api.Models.Patient", b =>
                 {
                     b.Navigation("HealthRecords");
+                });
+
+            modelBuilder.Entity("EHealthCare.Api.Models.QueueTicket", b =>
+                {
+                    b.Navigation("Appointment");
                 });
 
             modelBuilder.Entity("EHealthCare.Api.Models.Specialty", b =>

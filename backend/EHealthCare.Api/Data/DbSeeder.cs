@@ -1,4 +1,5 @@
 using EHealthCare.Api.Models;
+using EHealthCare.Api.Services;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
@@ -12,7 +13,8 @@ public static class DbSeeder
         {
             db.InsuranceTypes.AddRange(
                 new InsuranceType { Name = "Bảo hiểm loại 1", MonthlyFee = 100_000, CoverageRate = 0.5m, CoverageCap = 500_000 },
-                new InsuranceType { Name = "Bảo hiểm loại 2", MonthlyFee = 300_000, CoverageRate = 0.8m, CoverageCap = 1_000_000 });
+                new InsuranceType { Name = "Bảo hiểm loại 2", MonthlyFee = 300_000, CoverageRate = 0.8m, CoverageCap = 1_000_000 },
+                new InsuranceType { Name = "Không có bảo hiểm", MonthlyFee = 0, CoverageRate = 0m, CoverageCap = 0 });
 
             db.Shifts.AddRange(
                 new Shift { Name = "Sáng", StartTime = new(6, 0), EndTime = new(11, 0) },
@@ -29,16 +31,16 @@ public static class DbSeeder
             db.Specialties.AddRange(specs);
 
             db.Medicines.AddRange(
-                new Medicine { Name = "Paracetamol 500mg", Unit = "viên", UnitPrice = 2_000 },
-                new Medicine { Name = "Amoxicillin 500mg", Unit = "viên", UnitPrice = 5_000 },
-                new Medicine { Name = "Vitamin C 500mg", Unit = "viên", UnitPrice = 1_500 },
-                new Medicine { Name = "Omeprazole 20mg", Unit = "viên", UnitPrice = 4_000 },
-                new Medicine { Name = "Cetirizine 10mg", Unit = "viên", UnitPrice = 3_000 },
-                new Medicine { Name = "Amlodipine 5mg", Unit = "viên", UnitPrice = 6_000 },
-                new Medicine { Name = "Atorvastatin 20mg", Unit = "viên", UnitPrice = 12_000 },
-                new Medicine { Name = "Siro ho Prospan", Unit = "chai", UnitPrice = 85_000 },
-                new Medicine { Name = "Nước muối sinh lý", Unit = "chai", UnitPrice = 8_000 },
-                new Medicine { Name = "Kem bôi Hydrocortisone", Unit = "tuýp", UnitPrice = 45_000 });
+                new Medicine { Name = "Paracetamol 500mg", Unit = "viên", UnitPrice = 2_000, StockQuantity = 200 },
+                new Medicine { Name = "Amoxicillin 500mg", Unit = "viên", UnitPrice = 5_000, StockQuantity = 200 },
+                new Medicine { Name = "Vitamin C 500mg", Unit = "viên", UnitPrice = 1_500, StockQuantity = 300 },
+                new Medicine { Name = "Omeprazole 20mg", Unit = "viên", UnitPrice = 4_000, StockQuantity = 150 },
+                new Medicine { Name = "Cetirizine 10mg", Unit = "viên", UnitPrice = 3_000, StockQuantity = 150 },
+                new Medicine { Name = "Amlodipine 5mg", Unit = "viên", UnitPrice = 6_000, StockQuantity = 120 },
+                new Medicine { Name = "Atorvastatin 20mg", Unit = "viên", UnitPrice = 12_000, StockQuantity = 3 },
+                new Medicine { Name = "Siro ho Prospan", Unit = "chai", UnitPrice = 85_000, StockQuantity = 1 },
+                new Medicine { Name = "Nước muối sinh lý", Unit = "chai", UnitPrice = 8_000, StockQuantity = 100 },
+                new Medicine { Name = "Kem bôi Hydrocortisone", Unit = "tuýp", UnitPrice = 45_000, StockQuantity = 50 });
             await db.SaveChangesAsync();
 
             // 2 bác sĩ mỗi chuyên khoa
@@ -73,25 +75,91 @@ public static class DbSeeder
                     WeightKg = 55 + i * 4, HeightCm = 160 + i * 3, HeartRate = 70 + i, UpdatedOn = today
                 });
             db.Patients.AddRange(patients);
-
-            // Tài khoản demo (đổi mật khẩu khi triển khai thật)
-            var hasher = new PasswordHasher<AppUser>();
-            AppUser U(string user, string pw, string name, UserRole role, int? doctorId = null)
-            {
-                var u = new AppUser { Username = user, FullName = name, Role = role, DoctorId = doctorId };
-                u.PasswordHash = hasher.HashPassword(u, pw);
-                return u;
-            }
-            db.Users.Add(U("admin", "admin123", "Quản trị viên", UserRole.Admin));
-            db.Users.Add(U("thungan", "thungan123", "Nhân viên quầy thuốc", UserRole.Cashier));
-            await db.SaveChangesAsync();
-            var doctors = await db.Doctors.OrderBy(d => d.Id).ToListAsync();
-            for (var i = 0; i < doctors.Count; i++)
-                db.Users.Add(U($"bacsi{i + 1}", "bacsi123", doctors[i].FullName, UserRole.Doctor, doctors[i].Id));
             await db.SaveChangesAsync();
         }
 
+        await EnsureNoInsuranceAndDemoStockAsync(db);
+        await EnsureDemoUsersAsync(db);
+        await EnsurePatientPinsAsync(db);
         await EnsureScheduleWindowAsync(db);
+    }
+
+    /// <summary>
+    /// Đảm bảo có loại "Không có bảo hiểm" (0%) cho bệnh nhân mới tự đăng ký sau, giữ nguyên toàn bộ dữ liệu bệnh nhân cũ.
+    /// Đồng thời đặt tồn kho mẫu cho thuốc sắp hết hàng (Siro ho Prospan = 1 chai, Atorvastatin 20mg = 3 viên) nếu bảng vừa thêm cột.
+    /// </summary>
+    static async Task EnsureNoInsuranceAndDemoStockAsync(AppDbContext db)
+    {
+        if (!await db.InsuranceTypes.AnyAsync(i => i.CoverageRate == 0m && i.MonthlyFee == 0m))
+        {
+            db.InsuranceTypes.Add(new InsuranceType
+            {
+                Name = "Không có bảo hiểm",
+                MonthlyFee = 0,
+                CoverageRate = 0m,
+                CoverageCap = 0
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // Nếu toàn bộ thuốc đều đang ở mức default 100 sau khi chạy migration mới, thiết lập 2 thuốc gần hết hàng để demo
+        var meds = await db.Medicines.ToListAsync();
+        if (meds.Count > 0 && meds.All(m => m.StockQuantity == 100))
+        {
+            foreach (var m in meds)
+            {
+                if (m.Name.Contains("Prospan", StringComparison.OrdinalIgnoreCase)) m.StockQuantity = 1;
+                else if (m.Name.Contains("Atorvastatin", StringComparison.OrdinalIgnoreCase)) m.StockQuantity = 3;
+                else m.StockQuantity = 150;
+            }
+            await db.SaveChangesAsync();
+        }
+    }
+
+    /// <summary>
+    /// Gán PIN mặc định 000000 cho mọi bệnh nhân chưa có PIN (kể cả hồ sơ nạp từ file SQL mẫu).
+    /// Chỉ chạm vào hồ sơ chưa có PIN; PIN bệnh nhân đã tự đổi được giữ nguyên.
+    /// </summary>
+    static async Task EnsurePatientPinsAsync(AppDbContext db)
+    {
+        var patients = await db.Patients.Where(p => p.PinHash == null || p.PinHash == "").ToListAsync();
+        if (patients.Count == 0) return;
+        var defaultHash = PatientPin.Hash(patients[0], PatientPin.Default); // băm một lần, dùng chung cho PIN mặc định
+        foreach (var patient in patients) patient.PinHash = defaultHash;
+        await db.SaveChangesAsync();
+    }
+
+    static async Task EnsureDemoUsersAsync(AppDbContext db)
+    {
+        const string DemoPassword = "12345678";
+        var hasher = new PasswordHasher<AppUser>();
+
+        async Task EnsureUser(string username, string legacyUsername, string fullName, UserRole role, int? doctorId = null)
+        {
+            var user = await db.Users.FirstOrDefaultAsync(u => u.Username == username)
+                ?? await db.Users.FirstOrDefaultAsync(u => u.Username == legacyUsername);
+            if (user == null)
+            {
+                user = new AppUser();
+                db.Users.Add(user);
+            }
+
+            user.Username = username;
+            user.FullName = fullName;
+            user.Role = role;
+            user.DoctorId = doctorId;
+            user.PasswordHash = hasher.HashPassword(user, DemoPassword);
+        }
+
+        await EnsureUser("NV001", "admin", "Quản trị viên", UserRole.Admin);
+        await EnsureUser("NV002", "thungan", "Nhân viên quầy thuốc", UserRole.Cashier);
+
+        var doctors = await db.Doctors.OrderBy(d => d.Id).ToListAsync();
+        for (var i = 0; i < doctors.Count; i++)
+            await EnsureUser($"NV{i + 3:000}", $"bacsi{i + 1}", doctors[i].FullName, UserRole.Doctor, doctors[i].Id);
+
+        await EnsureUser("NV013", "tiepnhan", "Nhân viên tiếp nhận", UserRole.Reception);
+        await db.SaveChangesAsync();
     }
 
     /// <summary>
