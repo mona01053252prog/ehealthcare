@@ -9,3 +9,5 @@ appsettings.Local.json
 .env
 .env.local
 *.log
+*.docx
+*.drawio
